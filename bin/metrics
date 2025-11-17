@@ -1,0 +1,85 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../src/autoload.php';
+
+use BlackCat\Metrics\Config\MetricsConfig;
+use BlackCat\Metrics\Reporter\MetricsReporter;
+use BlackCat\Metrics\Telemetry\MetricsCollector;
+
+$configPath = $argv[1] ?? getenv('BLACKCAT_METRICS_CONFIG') ?? __DIR__ . '/../config/example.metrics.php';
+$command = $argv[2] ?? 'metric:list';
+$args = array_slice($argv, 3);
+
+$config = MetricsConfig::fromFile($configPath);
+$collector = new MetricsCollector($config->telemetryFile());
+$reporter = new MetricsReporter($config, $collector);
+
+try {
+    match ($command) {
+        'metric:list' => cmd_metric_list($config),
+        'metric:record' => cmd_metric_record($reporter, $args),
+        'metric:metrics' => cmd_metric_metrics($reporter),
+        'metric:serve' => cmd_metric_serve($reporter),
+        default => usage("Unknown command {$command}"),
+    };
+} catch (Throwable $e) {
+    fwrite(STDERR, "[metrics] {$e->getMessage()}\n");
+    exit(1);
+}
+
+function usage(string $message = ''): never
+{
+    if ($message !== '') {
+        fwrite(STDERR, $message . PHP_EOL);
+    }
+
+    fwrite(STDERR, <<<TXT
+Usage: metrics <config> <command>
+Commands:
+  metric:list
+  metric:record <name> <json-payload>
+  metric:metrics
+  metric:serve (prints NDJSON to stdout)
+TXT);
+    exit(1);
+}
+
+function cmd_metric_list(MetricsConfig $config): void
+{
+    foreach ($config->definitions() as $name => $definition) {
+        printf("- %s\t%s\n", $name, $definition['description'] ?? '');
+    }
+}
+
+function cmd_metric_record(MetricsReporter $reporter, array $args): void
+{
+    $name = $args[0] ?? null;
+    if ($name === null) {
+        usage('metric:record <name> <json>');
+    }
+
+    $payloadJson = $args[1] ?? '{}';
+    $payload = json_decode($payloadJson, true);
+    if (!is_array($payload)) {
+        throw new InvalidArgumentException('Payload must be valid JSON object');
+    }
+
+    $reporter->record($name, $payload);
+    echo "recorded {$name}\n";
+}
+
+function cmd_metric_metrics(MetricsReporter $reporter): void
+{
+    echo json_encode($reporter->metrics(), JSON_PRETTY_PRINT) . PHP_EOL;
+}
+
+function cmd_metric_serve(MetricsReporter $reporter): void
+{
+    $metrics = $reporter->metrics();
+    foreach ($metrics as $name => $value) {
+        printf("%s %s\n", $name, $value);
+    }
+}
